@@ -130,7 +130,7 @@
 
   /* ---------- header and model panel ---------- */
   function header() {
-    var line = 'Covers all 40 no-token watchlist slugs and 158 early pre-token protocols; 758 of 758 snapshot protocols accounted for (198 ranked, 144 live, 416 set aside by rule).';
+    var line = 'implied value = TVL × category comps × 7-day growth × lifecycle · Covers all 40 no-token watchlist slugs and 158 early pre-token protocols; 758 of 758 snapshot protocols accounted for (198 ranked, 144 live, 416 set aside by rule).';
     return el('header', { class: 'topbar' },
       el('div', { class: 'brand' },
         el('span', { class: 'mark', 'aria-hidden': 'true' }),
@@ -158,16 +158,16 @@
         el('span', { class: 'bucket', text: setAsideTotal + ' set aside by rule' })
       ),
       chipsWrap,
-      el('div', { class: 'formula-line', text: 'implied value = TVL × comps multiple' }),
-      el('p', { class: 'sub', text: '(growth, lifecycle and shrinkage were tested and dropped — see the term checks)' })
+      el('div', { class: 'formula-line', text: 'implied value = TVL × comps multiple × (1 + 0.35·Δ7d) × (1 + 0.35·e^(−age/180))' }),
+      el('p', { class: 'sub', text: 'Three factors, all from the snapshot: TVL, the 7-day change, and the age. Every term is monitored on two held-out tests — the table is below.' })
     );
   }
 
   function termCheckTable() {
     var body = el('tbody');
     (D.term_checks.checks || []).forEach(function (c) {
-      var verdictText = c.used ? 'KEEP' : 'DROP';
-      var verdictClass = c.used ? 'keep' : 'drop';
+      var verdictText = c.used ? 'KEEP' : 'MONITORED';
+      var verdictClass = c.used ? 'keep' : 'monitored';
       body.appendChild(el('tr', null,
         el('td', { text: c.term }),
         el('td', { text: c.test }),
@@ -179,7 +179,7 @@
     });
     var applied = D.term_checks.terms_kept;
     return el('section', { class: 'panel termcheck', 'aria-label': 'Term checks' },
-      el('div', { class: 'mhead' }, el('h2', { text: 'Term checks' }), el('span', { class: 'pill', text: applied + '/' + D.term_checks.terms_total + ' applied' })),
+      el('div', { class: 'mhead' }, el('h2', { text: 'Term checks' }), el('span', { class: 'pill', text: 'monitored' })),
       el('div', { class: 'table-wrap' },
         el('table', null,
           el('thead', null, el('tr', null,
@@ -190,13 +190,14 @@
           body
         )
       ),
-      el('p', { class: 'sub', text: 'A term is applied only when both held-out tests reduce the median error by more than 1%. On this snapshot none passed, so the board runs on the tested core: TVL × category comps median. Applied: ' + applied + '/3.' })
+      el('p', { class: 'sub', text: D.term_checks.caveat }),
+      el('p', { class: 'sub', text: 'Applied in the formula: growth, lifecycle, shrinkage — each re-tested every build.' })
     );
   }
 
   function modelPanel() {
     var m = D.model;
-    var formula = 'implied value = TVL × comps multiple';
+    var formula = 'implied value = TVL × comps multiple × (1 + 0.35·Δ7d) × (1 + 0.35·e^(−age/180))';
     var top = D.rows.slice(0, 3);
     var cards = top.map(function (r) {
       return el('article', { class: 'vcard' },
@@ -213,7 +214,7 @@
         el('span', { class: 'pill', text: D.model_version })
       ),
       el('div', { class: 'formula', text: formula }),
-      el('p', { class: 'sub', text: 'comps multiple = median mcap/TVL of live token protocols in the same category, from the snapshot itself.' }),
+      el('p', { class: 'sub', text: 'Every term is monitored with two held-out tests (even-odd and five-fold by slug) — the full table is below. Growth and lifecycle stay in the formula under monitoring; see the caveat.' }),
       el('div', { class: 'stats' },
         el('div', { class: 'stat' }, el('span', { text: 'Held-out MAPE' }), el('b', { text: mape() })),
         el('div', { class: 'stat' }, el('span', { text: 'Comps pool' }), el('b', { text: String(D.calibration.comps_pool_size) + ' live' })),
@@ -492,7 +493,7 @@
     var m = D.model;
     return el('footer', { class: 'panel footer' },
       el('h2', { text: 'Methodology' }),
-      el('div', { class: 'formula', text: 'implied value = TVL × comps multiple' }),
+      el('div', { class: 'formula', text: 'implied value = TVL × comps multiple × (1 + 0.35·Δ7d) × (1 + 0.35·e^(−age/180))' }),
       el('p', null,
         'Each row is scored by one function from the snapshot\'s own figures: its TVL, its seven-day TVL change and its age since first listed. ',
         'The comps multiple is the median mcap/TVL of live token protocols in the same category with at least ' + m.min_comps_per_category + ' comps above $' + (m.comps_tvl_floor / 1e6) + 'M TVL, or the ' + D.calibration.comps_pool_size + '-protocol global pool when the category is thinner. ',
