@@ -38,7 +38,7 @@ const USAGE = 'usage: node main.ts [--input <snapshot.json|directory>]\n';
 const inputArg = arg('input', '');
 let inputFile: string;
 if (inputArg === '') {
-  inputFile = join(here, 'input', 'snapshot.json');
+  inputFile = existsSync('/input/snapshot.json') ? '/input/snapshot.json' : join(here, 'input', 'snapshot.json');
   if (!existsSync(inputFile)) {
     process.stderr.write(USAGE);
     process.exit(2);
