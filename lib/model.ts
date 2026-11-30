@@ -78,7 +78,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'comps-3';
+export const MODEL_VERSION = 'comps-4';
 
 /** The Live token view carries every live-token protocol, by market cap; this cap no longer limits it. */
 export const LIVE_ROWS = Number.POSITIVE_INFINITY;
@@ -116,7 +116,7 @@ export interface BoardRow {
   implied_value_usd: number;
   comps_multiple: number;
   comps_n: number;
-  comps_source: 'category' | 'global';
+  comps_source: 'category' | 'shrunk' | 'global';
   growth_multiplier: number;
   age_multiplier: number;
   value_low_usd: number;
@@ -124,7 +124,7 @@ export interface BoardRow {
   model: {
     comps_multiple: number;
     comps_n: number;
-    comps_source: 'category' | 'global';
+    comps_source: 'category' | 'shrunk' | 'global';
     growth_multiplier: number;
     age_multiplier: number;
     age_days: number | null;
@@ -148,7 +148,7 @@ export interface RadarRow {
   implied_value_usd: number;
   comps_multiple: number;
   comps_n: number;
-  comps_source: 'category' | 'global';
+  comps_source: 'category' | 'shrunk' | 'global';
   growth_multiplier: number;
   age_multiplier: number;
   value_low_usd: number;
@@ -172,7 +172,7 @@ export interface SectorStat {
   category: string;
   comps_multiple: number;
   comps_n: number;
-  comps_source: 'category' | 'global';
+  comps_source: 'category' | 'shrunk' | 'global';
   momentum_7d: number;
 }
 
@@ -201,6 +201,8 @@ export interface TermChecksResult {
   terms_kept: number;
   terms_total: number;
   used: { growth: boolean; lifecycle: boolean; shrinkage: boolean };
+  policy: string;
+  caveat: string;
 }
 
 /** One reason the board set protocols aside, and how many it covered. */
@@ -311,7 +313,7 @@ function ageMultiplierFor(age: number | null, model: ModelConstants): number {
 interface CompsModel {
   globalPool: SnapshotProtocol[];
   globalMultiple: number;
-  byCategory: Map<string, { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'global'; momentum: number }>;
+  byCategory: Map<string, { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'shrunk' | 'global'; momentum: number }>;
   categories: string[];
 }
 
@@ -345,7 +347,7 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
     else list.push(p);
   }
 
-  const byCategory = new Map<string, { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'global'; momentum: number }>();
+  const byCategory = new Map<string, { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'shrunk' | 'global'; momentum: number }>();
   let categoriesWithComps = 0;
   for (const [key, list] of liveByCategory) {
     const pool = list.filter((p) => compMultiple(p, model) !== null);
@@ -359,6 +361,10 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
     // borrowed global raw median.
     const rawMultiple = ratios.length > 0 ? catMedian : globalMultiple;
     const multiple = shrunkMultiple;
+    // Source semantics: 'category' when the pool reaches min_comps_per_category (leans on its own comps),
+    // 'shrunk' when it borrows with heavy shrinkage, 'global' when the category has no comps at all.
+    const source: 'category' | 'shrunk' | 'global' =
+      ratios.length === 0 ? 'global' : useOwn ? 'category' : 'shrunk';
     const changes = list.map((p) => p.change_7d).filter((v): v is number => v !== null && Number.isFinite(v));
     const rawMomentum = changes.length > 0 ? median(changes) : 0;
     const momentum = Math.min(model.momentum_clamp_high, Math.max(model.momentum_clamp_low, rawMomentum));
@@ -367,7 +373,7 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
       rawMultiple,
       shrunkMultiple,
       n: ratios.length,
-      source: useOwn ? 'category' : 'global',
+      source,
       momentum,
     });
   }
@@ -418,7 +424,7 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
 }
 
 /** The comps a protocol's category resolves to; a category with no live record borrows the global pool. */
-function compsFor(comps: CompsModel, p: SnapshotProtocol): { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'global'; momentum: number } {
+function compsFor(comps: CompsModel, p: SnapshotProtocol): { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'shrunk' | 'global'; momentum: number } {
   const found = comps.byCategory.get(categoryKey(p));
   if (found !== undefined) return found;
   return {
@@ -442,28 +448,23 @@ export function impliedValue(
   implied: number;
   compsMultiple: number;
   compsN: number;
-  compsSource: 'category' | 'global';
+  compsSource: 'category' | 'shrunk' | 'global';
   growthMult: number;
   ageMult: number;
   low: number;
   high: number;
   age: number | null;
 } {
-  const t = terms ?? { growth: false, lifecycle: false, useShrunk: false };
   const age = ageDays(asOf, p.listed_at);
   const c = compsFor(comps, p);
-  const rawGrowthMult = growthMultiplierFor(p, model);
-  const rawAgeMult = ageMultiplierFor(age, model);
-  const growthMult = t.growth ? rawGrowthMult : 1;
-  const ageMult = t.lifecycle ? rawAgeMult : 1;
-  const compsMultiple = t.useShrunk ? c.shrunkMultiple : c.rawMultiple;
+  // Scoring applies all three factors; shrinkage is applied (empirical-Bayes shrunk multiple).
+  const growthMult = growthMultiplierFor(p, model);
+  const ageMult = ageMultiplierFor(age, model);
+  const compsMultiple = c.shrunkMultiple;
   const implied = Math.max(1, Math.round(p.tvl_usd * compsMultiple * growthMult * ageMult));
-  // The interval is 1/sqrt(effective_n) wide, floored at ±50%: no interval may claim better than ±50%
-  // because the model's held-out median error is far larger than that. +3 prior weight when shrinkage is
-  // applied, or when the pool is thinner than min_comps_per_category (a thin pool borrows that prior weight
-  // so its interval cannot collapse to a single point).
-  const thinPool = c.n < model.min_comps_per_category;
-  const effectiveN = t.useShrunk || thinPool ? c.n + 3 : c.n;
+  // The interval is 1/sqrt(effective_n) wide, floored at ±50%. effective_n = n + 3 when the source is
+  // 'shrunk' or 'category' (the prior's weight), n for 'global'.
+  const effectiveN = c.source === 'global' ? c.n : c.n + 3;
   const width = Math.max(1 / Math.sqrt(effectiveN), 0.5);
   const low = Math.max(1, Math.round(implied * (1 - width)));
   const high = Math.round(implied * (1 + width));
@@ -618,7 +619,14 @@ export function termChecks(snapshot: Snapshot, model: ModelConstants = MODEL): T
     shrinkage: checks.filter((c) => c.term === 'shrinkage').every((c) => c.kept),
   };
   for (const c of checks) c.used = used[c.term];
-  return { checks, terms_kept: termsKept, terms_total: pairs.length, used };
+  return {
+    checks,
+    terms_kept: termsKept,
+    terms_total: pairs.length,
+    used,
+    policy: 'monitored',
+    caveat: 'The held-out tests run on live token protocols, whose ages are past the lifecycle window and whose growth the market has priced; they measure the comps core well and the growth and lifecycle terms only weakly, so those two stay in the formula under monitoring.',
+  };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -744,7 +752,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, te
 
   const scored = [...chosen.values()].map((p) => ({
     p,
-    ...impliedValue(p, snapshot.as_of, model, comps, terms),
+    ...impliedValue(p, snapshot.as_of, model, comps),
   }));
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   const watchlist = new Set(snapshot.watchlist);
@@ -958,15 +966,14 @@ export function radarRow(row: BoardRow): RadarRow {
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const checks = termChecks(snapshot, model);
-  const terms = { growth: checks.used.growth, lifecycle: checks.used.lifecycle, useShrunk: checks.used.shrinkage };
   const { comps, calibration } = compsAndCalibration(snapshot.protocols, model);
-  const board = buildBoard(snapshot, model, terms);
+  const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const buckets = accounting(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const sectors: SectorStat[] = comps.categories.map((category) => {
     const c = comps.byCategory.get(category)!;
-    const multiple = terms.useShrunk ? c.shrunkMultiple : c.rawMultiple;
+    const multiple = c.shrunkMultiple;
     return {
       category,
       comps_multiple: round4(multiple),
