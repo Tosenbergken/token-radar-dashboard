@@ -1,6 +1,6 @@
 :root{
 --bg:#0b0f14;--surface:#121821;--ink:#dce6f0;--muted:#7c8ba0;--accent:#38d6e0;
---green:#3ddc84;--red:#ff5d6c;--line:#1d2733;--r:10px;
+--green:#3ddc84;--red:#ff5d6c;--amber:#f5a524;--teal:#38d6e0;--line:#1d2733;--r:10px;
 --s1:8px;--s2:16px;--s3:24px;--s4:32px;
 --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -150,3 +150,30 @@ details.live .livebody{padding:0 var(--s3) var(--s3)}
 ol.plan li{flex-direction:column;gap:4px}
 .stepmeta{text-align:left;flex:auto}
 }
+
+/* integrity strip */
+.integrity{display:flex;flex-direction:column;gap:var(--s1)}
+.integrity-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;font-family:var(--mono)}
+.bigcount{font-size:15px;font-weight:700;color:var(--ink)}
+.eq2,.sep{color:var(--muted)}
+.bucket{color:var(--accent);font-weight:600}
+.setaside-chips{display:flex;flex-wrap:wrap;gap:6px}
+.setaside-chips .chip{font-size:10.5px}
+.formula-line{font-family:var(--mono);font-size:18px;font-weight:700;color:var(--ink);background:#0e141c;border:1px solid var(--line);border-left:2px solid var(--accent);border-radius:8px;padding:10px 14px}
+
+/* term check table */
+.termcheck{display:flex;flex-direction:column;gap:var(--s2)}
+.verdict-pill{font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:999px;border:1px solid var(--line)}
+.verdict-pill.keep{color:var(--green);border-color:rgba(61,220,132,.4);background:rgba(61,220,132,.08)}
+.verdict-pill.drop{color:var(--muted);border-color:var(--line);background:transparent}
+.verdict-pill.strong{color:var(--green);border-color:rgba(61,220,132,.4);background:rgba(61,220,132,.08)}
+.verdict-pill.watch{color:var(--teal);border-color:rgba(56,214,224,.4);background:rgba(56,214,224,.08)}
+.verdict-pill.thin{color:var(--amber);border-color:rgba(245,165,36,.4);background:rgba(245,165,36,.08)}
+.verdict-pill.skip{color:var(--red);border-color:rgba(255,93,108,.4);background:rgba(255,93,108,.08)}
+
+/* farm net/hr cell */
+td.r .farmnet{display:block;font-family:var(--mono);font-weight:700}
+td.r .verdict-pill{margin-left:6px;vertical-align:middle}
+
+/* economics panel */
+.economics{display:flex;flex-direction:column;gap:var(--s2)}

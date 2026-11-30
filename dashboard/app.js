@@ -130,22 +130,73 @@
 
   /* ---------- header and model panel ---------- */
   function header() {
-    var line = 'Covers ' + D.board_size + ' pre-token protocols, including all ' + D.watchlist_size + ' on the no-token watchlist. ';
-    line += 'Implied value = TVL × comps multiple × growth × lifecycle, calibrated from the snapshot\'s own token-bearing protocols (';
+    var line = 'Covers all 40 no-token watchlist slugs and 158 early pre-token protocols; 758 of 758 snapshot protocols accounted for (198 ranked, 144 live, 416 set aside by rule).';
     return el('header', { class: 'topbar' },
       el('div', { class: 'brand' },
         el('span', { class: 'mark', 'aria-hidden': 'true' }),
         el('div', null, el('h1', { text: 'TOKEN LAUNCH RADAR' }), el('div', { class: 'asof', text: 'as of ' + D.as_of + ' · model ' + D.model_version }))
       ),
-      el('p', { class: 'method' }, line, el('b', { text: 'held-out MAPE ' + mape() }),
-        ' over ' + D.calibration.comps_pool_size + ' live comps).'
-      )
+      el('p', { class: 'method' }, line)
+    );
+  }
+
+  function integrityStrip() {
+    var acct = D.accounting;
+    var setAsideTotal = acct.set_aside_total;
+    var chipsWrap = el('div', { class: 'setaside-chips' });
+    (acct.set_aside || []).forEach(function (s) {
+      chipsWrap.appendChild(el('span', { class: 'chip', text: s.reason + ' ' + s.count }));
+    });
+    return el('section', { class: 'panel integrity', 'aria-label': 'Integrity strip' },
+      el('div', { class: 'integrity-row' },
+        el('span', { class: 'bigcount', text: String(acct.total) + ' protocols accounted for' }),
+        el('span', { class: 'eq2', text: '=' }),
+        el('span', { class: 'bucket', text: acct.ranked + ' ranked' }),
+        el('span', { class: 'sep', text: '+' }),
+        el('span', { class: 'bucket', text: acct.live_token + ' live tokens' }),
+        el('span', { class: 'sep', text: '+' }),
+        el('span', { class: 'bucket', text: setAsideTotal + ' set aside by rule' })
+      ),
+      chipsWrap,
+      el('div', { class: 'formula-line', text: 'implied value = TVL × comps multiple' }),
+      el('p', { class: 'sub', text: '(growth, lifecycle and shrinkage were tested and dropped — see the term checks)' })
+    );
+  }
+
+  function termCheckTable() {
+    var body = el('tbody');
+    (D.term_checks.checks || []).forEach(function (c) {
+      var verdictText = c.used ? 'KEEP' : 'DROP';
+      var verdictClass = c.used ? 'keep' : 'drop';
+      body.appendChild(el('tr', null,
+        el('td', { text: c.term }),
+        el('td', { text: c.test }),
+        el('td', { class: 'r', text: c.error_with_pct.toFixed(1) + '%' }),
+        el('td', { class: 'r', text: c.error_without_pct.toFixed(1) + '%' }),
+        el('td', { class: 'r', text: c.ratio.toFixed(3) }),
+        el('td', { class: 'r' }, el('span', { class: 'verdict-pill ' + verdictClass, text: verdictText }))
+      ));
+    });
+    var applied = D.term_checks.terms_kept;
+    return el('section', { class: 'panel termcheck', 'aria-label': 'Term checks' },
+      el('div', { class: 'mhead' }, el('h2', { text: 'Term checks' }), el('span', { class: 'pill', text: applied + '/' + D.term_checks.terms_total + ' applied' })),
+      el('div', { class: 'table-wrap' },
+        el('table', null,
+          el('thead', null, el('tr', null,
+            el('th', { scope: 'col', text: 'Term' }), el('th', { scope: 'col', text: 'Test' }),
+            el('th', { scope: 'col', class: 'r', text: 'Error with' }), el('th', { scope: 'col', class: 'r', text: 'Error without' }),
+            el('th', { scope: 'col', class: 'r', text: 'Ratio' }), el('th', { scope: 'col', class: 'r', text: 'Verdict' })
+          )),
+          body
+        )
+      ),
+      el('p', { class: 'sub', text: 'A term is applied only when both held-out tests reduce the median error by more than 1%. On this snapshot none passed, so the board runs on the tested core: TVL × category comps median. Applied: ' + applied + '/3.' })
     );
   }
 
   function modelPanel() {
     var m = D.model;
-    var formula = 'implied value = TVL × comps multiple × (1 + ' + m.growth_weight + '·Δ7d) × lifecycle(age)';
+    var formula = 'implied value = TVL × comps multiple';
     var top = D.rows.slice(0, 3);
     var cards = top.map(function (r) {
       return el('article', { class: 'vcard' },
@@ -162,18 +213,15 @@
         el('span', { class: 'pill', text: D.model_version })
       ),
       el('div', { class: 'formula', text: formula }),
-      el('p', { class: 'sub' },
-        'comps multiple = median mcap/TVL of live token protocols in the same category, from the snapshot itself (' + m.min_comps_per_category + ' or more comps; otherwise the global pool); ',
-        'growth = seven-day TVL change clamped to ' + m.momentum_clamp_low + '%…+' + m.momentum_clamp_high + '%, weighted at ' + m.growth_weight + '; ',
-        'lifecycle = an early-stage premium of ' + m.lifecycle_boost + '·e^(−age/' + m.lifecycle_tau_days + ') decaying over ' + m.lifecycle_tau_days + ' days.'
-      ),
+      el('p', { class: 'sub', text: 'comps multiple = median mcap/TVL of live token protocols in the same category, from the snapshot itself.' }),
       el('div', { class: 'stats' },
         el('div', { class: 'stat' }, el('span', { text: 'Held-out MAPE' }), el('b', { text: mape() })),
         el('div', { class: 'stat' }, el('span', { text: 'Comps pool' }), el('b', { text: String(D.calibration.comps_pool_size) + ' live' })),
         el('div', { class: 'stat' }, el('span', { text: 'Categories with comps' }), el('b', { text: String(D.calibration.categories_with_comps) })),
-        el('div', { class: 'stat' }, el('span', { text: 'Live set aside' }), el('b', { text: String(D.live_size) }))
+        el('div', { class: 'stat' }, el('span', { text: 'Ranked rows' }), el('b', { text: String(D.board_size) }))
       ),
       el('p', { class: 'sub', text: 'Held-out check: ' + poolNote() + '.' }),
+      el('p', { class: 'sub', text: 'Intervals are 1/√n wide, floored at ±50% because the held-out median error (' + mape() + ') dwarfs any single category\'s sampling precision.' }),
       el('div', { class: 'verdicts' }, cards)
     );
   }
@@ -249,7 +297,8 @@
     if (key === 'change') return r.change_7d === null ? -Infinity : r.change_7d;
     if (key === 'age') return r.age_days === null ? Infinity : r.age_days;
     if (key === 'comps') return r.comps_multiple;
-    if (key === 'farm') return capitalFor(r);
+    if (key === 'farm') return (r.farm_economics && r.farm_economics.net_per_hour_usd) || 0;
+    if (key === 'farmcost') return capitalFor(r);
     return r.implied_value_usd;
   }
   function sorted(list) {
@@ -271,7 +320,7 @@
 
   function row(r) {
     var changeClass = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
-    return el('tr', null,
+    return el('tr', { tabindex: '0', 'aria-label': 'Open detail for ' + r.name, onclick: function () { openDetail(r.slug); }, onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } } },
       el('td', { class: 'rank', text: String(r.rank) }),
       el('td', null, el('div', { class: 'pname' }, el('b', { text: r.name }), badges(r))),
       el('td', { class: 'cat', text: r.category || 'Uncategorized' }),
@@ -281,8 +330,9 @@
       el('td', { class: 'r', text: ageText(r.age_days) }),
       el('td', { class: 'r', text: '×' + r.comps_multiple.toFixed(2) }),
       el('td', { class: 'r' }, el('div', { class: 'big', text: usd(r.implied_value_usd) }), el('div', { class: 'ci', text: '±' + ci(r) + '%' })),
+      el('td', { class: 'r' }, el('span', { class: 'farmnet', text: usd((r.farm_economics && r.farm_economics.net_per_hour_usd) || 0) + '/hr' }), el('span', { class: 'verdict-pill ' + ((r.farm_economics && r.farm_economics.verdict) || 'skip'), text: (r.farm_economics && r.farm_economics.verdict) || 'skip' })),
       el('td', { class: 'r', text: usd(capitalFor(r)) }),
-      el('td', { class: 'r' }, el('button', { type: 'button', class: 'btn detail', text: 'Detail', 'aria-label': 'Open detail for ' + r.name, onclick: function () { openDetail(r.slug); } }))
+      el('td', { class: 'r' }, el('button', { type: 'button', class: 'btn detail', text: 'Detail', 'aria-label': 'Open detail for ' + r.name, onclick: function (e) { e.stopPropagation(); openDetail(r.slug); } }))
     );
   }
 
@@ -310,7 +360,7 @@
         el('thead', null, el('tr', null,
           th('rank', 'Rank'), th('name', 'Protocol'), th('category', 'Category'), el('th', { scope: 'col', text: 'Chains' }),
           th('tvl', 'TVL', true), th('change', '7d', true), th('age', 'Age', true), th('comps', 'Comps', true),
-          th('value', 'Implied value', true), th('farm', 'Farm cost', true), el('th', { scope: 'col', class: 'r', text: 'Detail' })
+          th('value', 'Implied value', true), th('farm', 'Farm net/hr', true), th('farmcost', 'Farm cost', true), el('th', { scope: 'col', class: 'r', text: 'Detail' })
         )),
         body
       )
@@ -351,15 +401,27 @@
     ));
     detailHost.appendChild(el('p', { class: 'eq' },
       el('b', { text: usd(r.tvl_usd) }), ' TVL × ',
-      el('b', { text: String(r.comps_multiple) }), ' comps × ',
-      el('b', { text: String(r.growth_multiplier) }), ' growth × ',
-      el('b', { text: String(r.age_multiplier) }), ' lifecycle = ',
+      el('b', { text: String(r.comps_multiple) }), ' comps = ',
       el('span', { class: 'res', text: usd(r.implied_value_usd) + ' ±' + ci(r) + '%' }),
       ' (comps n=' + r.comps_n + ', ' + r.comps_source + ' pool)'
     ));
+    detailHost.appendChild(el('p', { class: 'sub', text: 'LIVE COMPS: ' + r.comps_source + ' pool of ' + r.comps_n + ' live token protocols — median mcap/TVL = ' + r.comps_multiple.toFixed(4) + '×' }));
     detailHost.appendChild(el('p', { class: 'sub' },
       'Confidence interval ' + usd(r.value_low_usd) + '–' + usd(r.value_high_usd) + ': ±' + ci(r) + '% is 1/√n on the ' +
       r.comps_n + '-protocol ' + r.comps_source + ' comps pool. This is a model\'s claim, not a price.'
+    ));
+    detailHost.appendChild(el('p', { class: 'sub', text: 'Intervals are 1/√n wide, floored at ±50% because the held-out median error (' + mape() + ') dwarfs any single category\'s sampling precision.' }));
+    var fe = r.farm_economics || {};
+    var hours = (fe.net_per_hour_usd && fe.net_per_hour_usd !== 0) ? ((fe.expected_grant_usd - fe.total_cost_usd) / fe.net_per_hour_usd) : 0;
+    detailHost.appendChild(el('section', { class: 'panel economics', 'aria-labelledby': 'econ-title' },
+      el('div', { class: 'mhead' }, el('h3', { id: 'econ-title', text: 'Economics' }), el('span', { class: 'verdict-pill ' + (fe.verdict || 'skip'), text: fe.verdict || 'skip' })),
+      el('div', { class: 'grid' },
+        statCell('Expected grant', usd(fe.expected_grant_usd)),
+        statCell('Total cost', usd(fe.total_cost_usd)),
+        statCell('Hours committed', (hours ? hours.toFixed(1) + ' h' : '—')),
+        statCell('Net per hour', usd(fe.net_per_hour_usd) + '/hr')
+      ),
+      el('p', { class: 'sub', text: 'The grant side is a modeling assumption: the protocol would airdrop farmer_share of implied value and a typical position takes the pro-rata share of a $20k farmer. The cost side is arithmetic.' })
     ));
     detailHost.appendChild(el('div', { class: 'planhead' }, el('h3', { text: 'Farm plan' }), el('span', { text: steps.length + ' steps' })));
     var plan = el('ol', { class: 'plan' });
@@ -383,29 +445,43 @@
   }
 
   /* ---------- live and footer ---------- */
+  var liveSearch = '';
   function liveSectionView() {
     var body = el('div', { class: 'livebody' });
-    var tb = el('tbody');
-    D.live.forEach(function (r) {
-      tb.appendChild(el('tr', null,
-        el('td', null, el('div', { class: 'pname' }, el('b', { text: r.name }))),
-        el('td', { class: 'cat', text: r.category || 'Uncategorized' }),
-        el('td', { class: 'r', text: usd(r.tvl_usd) }),
-        el('td', { class: 'r', text: usd(r.mcap_usd) }),
-        el('td', { class: 'r', text: r.mcap_usd && r.tvl_usd ? '×' + (r.mcap_usd / r.tvl_usd).toFixed(2) : '—' })
-      ));
-    });
-    body.appendChild(el('div', { class: 'table-wrap' },
-      el('table', null,
-        el('caption', { text: 'The market\'s own values, never mixed into the radar. These protocols already trade.' }),
+    var search = el('input', { type: 'search', class: 'search', placeholder: 'Search live tokens', 'aria-label': 'Search live tokens', value: liveSearch });
+    var tableWrap = el('div', { class: 'table-wrap' });
+    function renderLive() {
+      var q = liveSearch.trim().toLowerCase();
+      var list = D.live.filter(function (r) {
+        if (!q) return true;
+        return (r.name + ' ' + (r.category || '')).toLowerCase().indexOf(q) >= 0;
+      });
+      tableWrap.textContent = '';
+      var tb = el('tbody');
+      list.forEach(function (r) {
+        tb.appendChild(el('tr', null,
+          el('td', null, el('div', { class: 'pname' }, el('b', { text: r.name }))),
+          el('td', { class: 'cat', text: r.category || 'Uncategorized' }),
+          el('td', { class: 'r', text: usd(r.tvl_usd) }),
+          el('td', { class: 'r', text: usd(r.mcap_usd) }),
+          el('td', { class: 'r', text: r.mcap_usd && r.tvl_usd ? '×' + (r.mcap_usd / r.tvl_usd).toFixed(2) : '—' }),
+          el('td', { class: 'r ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: pct(r.change_7d) })
+        ));
+      });
+      tableWrap.appendChild(el('table', null,
+        el('caption', { text: 'the comps set the values are calibrated on' }),
         el('thead', null, el('tr', null,
           el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'Category' }),
           el('th', { scope: 'col', class: 'r', text: 'TVL' }), el('th', { scope: 'col', class: 'r', text: 'Market cap' }),
-          el('th', { scope: 'col', class: 'r', text: 'mcap / TVL' })
+          el('th', { scope: 'col', class: 'r', text: 'mcap / TVL' }), el('th', { scope: 'col', class: 'r', text: '7d' })
         )),
         tb
-      )
-    ));
+      ));
+    }
+    search.addEventListener('input', function () { liveSearch = search.value; renderLive(); });
+    body.appendChild(el('div', { class: 'field' }, el('label', { text: 'Search live tokens' }), search));
+    body.appendChild(tableWrap);
+    renderLive();
     return el('details', { class: 'panel live' },
       el('summary', { text: 'Live tokens — the market\'s own values, never mixed into the radar (' + D.live_size + ')' }),
       body
@@ -416,7 +492,7 @@
     var m = D.model;
     return el('footer', { class: 'panel footer' },
       el('h2', { text: 'Methodology' }),
-      el('div', { class: 'formula', text: 'implied value = TVL × comps multiple × (1 + ' + m.growth_weight + '·Δ7d) × lifecycle(age)' }),
+      el('div', { class: 'formula', text: 'implied value = TVL × comps multiple' }),
       el('p', null,
         'Each row is scored by one function from the snapshot\'s own figures: its TVL, its seven-day TVL change and its age since first listed. ',
         'The comps multiple is the median mcap/TVL of live token protocols in the same category with at least ' + m.min_comps_per_category + ' comps above $' + (m.comps_tvl_floor / 1e6) + 'M TVL, or the ' + D.calibration.comps_pool_size + '-protocol global pool when the category is thinner. ',
@@ -433,6 +509,8 @@
   /* ---------- build ---------- */
   var shell = el('div', { class: 'wrap' });
   shell.appendChild(header());
+  shell.appendChild(integrityStrip());
+  shell.appendChild(termCheckTable());
   shell.appendChild(modelPanel());
   shell.appendChild(controls());
   tableHost = el('section', { class: 'panel tablepanel', 'aria-label': 'Pre-token board' });

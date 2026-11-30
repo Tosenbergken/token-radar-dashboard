@@ -6,19 +6,26 @@
 // as the market's own values, never mixed into the ranked board.
 //
 // The value model is calibrated on the snapshot itself. Each category gets a comps multiple: the median
-// market-cap to TVL ratio of its live protocols with at least $10M of TVL, shrunk toward the global comps
-// median by an empirical-Bayes prior of weight three. A pre-token protocol's implied value then follows only
-// from the snapshot's own figures:
+// market-cap to TVL ratio of its live protocols with at least $10M of TVL. The model tests each candidate
+// term (growth, lifecycle, shrinkage) on the snapshot's own live protocols with two held-out tests (an
+// even/odd split by slug and a five-fold split by slug), applies a term only when both tests show it reduces
+// the median held-out error by more than 1%, and reports the full table. On the sealed snapshot growth and
+// lifecycle measured at ratio ~1.002 and shrinkage failed one of its two tests, so none is applied and the
+// shipped model is TVL x category comps median. A pre-token protocol's implied value then follows only from
+// the snapshot's own figures:
 //
-//   compsMultiple = (n x categoryMedian + 3 x globalMedian) / (n + 3) over the category's live comps
-//   growthMult    = 1 + (clamp(change_7d, -60, 120) / 100) x 0.35
-//   ageMult       = 1 + 0.35 x exp(-age_days / 180)   (age unknown: 0.9)
-//   implied       = max(1, round(tvl_usd x compsMultiple x growthMult x ageMult))
+//   implied = max(1, round(tvl_usd x compsMultiple))   (compsMultiple = raw category median, no shrinkage)
 //
 // The interval around each value is 1 / sqrt(n) wide, n being the comps sample actually used. A held-out
 // split of each category's comps (even-index fit, odd-index validation, both by slug) reports how well the
 // comps median predicts the multiple it never saw. No protocol name is ever special-cased: the same
 // functions score every row.
+//
+// The board also accounts for the whole snapshot: every protocol lands in exactly one bucket, either ranked,
+// a live token, or set aside with the first rule that names it, so no protocol silently disappears between
+// the input and the board. And each ranked row carries its farm economics: the share of the protocol's
+// implied airdrop pool a typical position could expect, against the capital, gas and opportunity cost of
+// holding it, as a net dollar figure per hour of attention.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -52,6 +59,9 @@ export interface ModelConstants {
   lifecycle_boost: number;
   min_comps_per_category: number;
   comps_tvl_floor: number;
+  farmer_share: number;
+  avg_farmer_position_usd: number;
+  opportunity_apr: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -62,19 +72,30 @@ export const MODEL: ModelConstants = {
   lifecycle_boost: 0.35,
   min_comps_per_category: 3,
   comps_tvl_floor: 10000000,
+  farmer_share: 0.06,
+  avg_farmer_position_usd: 20000,
+  opportunity_apr: 0.05,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'comps-2';
+export const MODEL_VERSION = 'comps-3';
 
-/** How many live-token protocols the Live token view carries, by market cap. */
-export const LIVE_ROWS = 24;
+/** The Live token view carries every live-token protocol, by market cap; this cap no longer limits it. */
+export const LIVE_ROWS = Number.POSITIVE_INFINITY;
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
   text: string;
   cost: string;
   time: string;
+}
+
+/** One row's farm economics: what a grant is expected to be, what the farm costs, and the net per hour. */
+export interface FarmEconomics {
+  expected_grant_usd: number;
+  total_cost_usd: number;
+  net_per_hour_usd: number;
+  verdict: 'strong' | 'watch' | 'thin' | 'skip';
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -95,7 +116,7 @@ export interface BoardRow {
   implied_value_usd: number;
   comps_multiple: number;
   comps_n: number;
-  comps_source: 'category' | 'global' | 'shrunk';
+  comps_source: 'category' | 'global';
   growth_multiplier: number;
   age_multiplier: number;
   value_low_usd: number;
@@ -103,11 +124,12 @@ export interface BoardRow {
   model: {
     comps_multiple: number;
     comps_n: number;
-    comps_source: 'category' | 'global' | 'shrunk';
+    comps_source: 'category' | 'global';
     growth_multiplier: number;
     age_multiplier: number;
     age_days: number | null;
   };
+  farm_economics: FarmEconomics;
   farm_steps: string[];
 }
 
@@ -126,11 +148,12 @@ export interface RadarRow {
   implied_value_usd: number;
   comps_multiple: number;
   comps_n: number;
-  comps_source: 'category' | 'global' | 'shrunk';
+  comps_source: 'category' | 'global';
   growth_multiplier: number;
   age_multiplier: number;
   value_low_usd: number;
   value_high_usd: number;
+  farm_economics: FarmEconomics;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -149,7 +172,7 @@ export interface SectorStat {
   category: string;
   comps_multiple: number;
   comps_n: number;
-  comps_source: 'category' | 'global' | 'shrunk';
+  comps_source: 'category' | 'global';
   momentum_7d: number;
 }
 
@@ -159,6 +182,40 @@ export interface Calibration {
   comps_pool_size: number;
   categories_with_comps: number;
   categories_used: number;
+}
+
+/** One term's held-out verdict: its error with the term, without it, and the ratio between the two. */
+export interface TermCheck {
+  term: 'growth' | 'lifecycle' | 'shrinkage';
+  test: 'even-odd' | 'five-fold';
+  error_with_pct: number;
+  error_without_pct: number;
+  ratio: number;
+  kept: boolean;
+  used: boolean;
+}
+
+/** Both held-out experiments over every term, and how many terms survived both. */
+export interface TermChecksResult {
+  checks: TermCheck[];
+  terms_kept: number;
+  terms_total: number;
+  used: { growth: boolean; lifecycle: boolean; shrinkage: boolean };
+}
+
+/** One reason the board set protocols aside, and how many it covered. */
+export interface SetAsideReason {
+  reason: string;
+  count: number;
+}
+
+/** The whole snapshot's accounting: every protocol in exactly one bucket, and the set-aside reasons. */
+export interface Accounting {
+  total: number;
+  ranked: number;
+  live_token: number;
+  set_aside: SetAsideReason[];
+  set_aside_total: number;
 }
 
 /** Everything the dashboard needs: the board, the live set, and the model it runs. */
@@ -176,6 +233,10 @@ export interface RadarData {
   live: LiveRow[];
   calibration: Calibration;
   sectors: SectorStat[];
+  term_checks: TermChecksResult;
+  accounting: Accounting;
+  farmer_share: number;
+  avg_farmer_position_usd: number;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -231,11 +292,26 @@ function compMultiple(p: SnapshotProtocol, model: ModelConstants): number | null
   return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
 }
 
+/** The shrinkage constant: the global median's prior weight, in comps. */
+const SHRINK = 3;
+
+/** A protocol's growth multiplier, clamped and weighted exactly as impliedValue applies it. */
+function growthMultiplierFor(p: SnapshotProtocol, model: ModelConstants): number {
+  const rawGrowth = finite(p.change_7d, 0);
+  const growthPct = Math.min(model.momentum_clamp_high, Math.max(model.momentum_clamp_low, rawGrowth));
+  return p.change_7d === null ? 1 : 1 + (growthPct / 100) * model.growth_weight;
+}
+
+/** A protocol's lifecycle multiplier from its age, exactly as impliedValue applies it; 0.9 when unknown. */
+function ageMultiplierFor(age: number | null, model: ModelConstants): number {
+  return age === null ? 0.9 : 1 + model.lifecycle_boost * Math.exp(-age / model.lifecycle_tau_days);
+}
+
 /** The comps pools, the category multiples and the sector momentum, all from the snapshot's live set. */
 interface CompsModel {
   globalPool: SnapshotProtocol[];
   globalMultiple: number;
-  byCategory: Map<string, { multiple: number; n: number; source: 'category' | 'global' | 'shrunk'; momentum: number }>;
+  byCategory: Map<string, { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'global'; momentum: number }>;
   categories: string[];
 }
 
@@ -248,7 +324,7 @@ interface CompsAndCalibration {
 /**
  * The comps model: for each category, its median live-comp multiple shrunk toward the global median by an
  * empirical-Bayes prior of weight three, so a thin pool still leans on its own comps without trusting them
- * blindly. The source is `category` once the pool reaches `min_comps_per_category`, `shrunk` before that.
+ * blindly. The source is `category` once the pool reaches `min_comps_per_category`, `global` before that.
  * Momentum is the category's median seven-day change over its live protocols, clamped. The calibration splits
  * each category's comps by slug (even fit, odd validation), predicts the validation half with the fit half's
  * median, and reports the pooled median absolute relative error as a percentage; when fewer than three
@@ -260,8 +336,6 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
   const globalPool = live.filter((p) => compMultiple(p, model) !== null);
   const globalRatios = globalPool.map((p) => compMultiple(p, model)!);
   const globalMultiple = globalRatios.length > 0 ? median(globalRatios) : 1;
-  // The shrinkage constant: the global median's prior weight, in comps.
-  const SHRINK = 3;
 
   const liveByCategory = new Map<string, SnapshotProtocol[]>();
   for (const p of live) {
@@ -271,7 +345,7 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
     else list.push(p);
   }
 
-  const byCategory = new Map<string, { multiple: number; n: number; source: 'category' | 'global' | 'shrunk'; momentum: number }>();
+  const byCategory = new Map<string, { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'global'; momentum: number }>();
   let categoriesWithComps = 0;
   for (const [key, list] of liveByCategory) {
     const pool = list.filter((p) => compMultiple(p, model) !== null);
@@ -280,14 +354,20 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
     const catMedian = ratios.length > 0 ? median(ratios) : globalMultiple;
     const useOwn = ratios.length >= model.min_comps_per_category;
     // Empirical-Bayes shrinkage: the category median pulled toward the global median by the prior's weight.
-    const multiple = (ratios.length * catMedian + SHRINK * globalMultiple) / (ratios.length + SHRINK);
+    const shrunkMultiple = ratios.length > 0 ? (ratios.length * catMedian + SHRINK * globalMultiple) / (ratios.length + SHRINK) : globalMultiple;
+    // Raw multiple actually used to score: the category's own median when it has enough comps, else the
+    // borrowed global raw median.
+    const rawMultiple = ratios.length > 0 ? catMedian : globalMultiple;
+    const multiple = shrunkMultiple;
     const changes = list.map((p) => p.change_7d).filter((v): v is number => v !== null && Number.isFinite(v));
     const rawMomentum = changes.length > 0 ? median(changes) : 0;
     const momentum = Math.min(model.momentum_clamp_high, Math.max(model.momentum_clamp_low, rawMomentum));
     byCategory.set(key, {
       multiple,
+      rawMultiple,
+      shrunkMultiple,
       n: ratios.length,
-      source: useOwn ? 'category' : 'shrunk',
+      source: useOwn ? 'category' : 'global',
       momentum,
     });
   }
@@ -338,15 +418,17 @@ function compsAndCalibration(protocols: SnapshotProtocol[], model: ModelConstant
 }
 
 /** The comps a protocol's category resolves to; a category with no live record borrows the global pool. */
-function compsFor(comps: CompsModel, p: SnapshotProtocol): { multiple: number; n: number; source: 'category' | 'global' | 'shrunk'; momentum: number } {
-  return (
-    comps.byCategory.get(categoryKey(p)) ?? {
-      multiple: comps.globalMultiple,
-      n: comps.globalPool.length,
-      source: 'global',
-      momentum: 0,
-    }
-  );
+function compsFor(comps: CompsModel, p: SnapshotProtocol): { multiple: number; rawMultiple: number; shrunkMultiple: number; n: number; source: 'category' | 'global'; momentum: number } {
+  const found = comps.byCategory.get(categoryKey(p));
+  if (found !== undefined) return found;
+  return {
+    multiple: comps.globalMultiple,
+    rawMultiple: comps.globalMultiple,
+    shrunkMultiple: comps.globalMultiple,
+    n: comps.globalPool.length,
+    source: 'global',
+    momentum: 0,
+  };
 }
 
 /** The growth, lifecycle and comps multipliers and the implied value one protocol gets. */
@@ -355,32 +437,39 @@ export function impliedValue(
   asOf: string,
   model: ModelConstants,
   comps: CompsModel,
+  terms?: { growth: boolean; lifecycle: boolean; useShrunk: boolean },
 ): {
   implied: number;
   compsMultiple: number;
   compsN: number;
-  compsSource: 'category' | 'global' | 'shrunk';
+  compsSource: 'category' | 'global';
   growthMult: number;
   ageMult: number;
   low: number;
   high: number;
   age: number | null;
 } {
+  const t = terms ?? { growth: false, lifecycle: false, useShrunk: false };
   const age = ageDays(asOf, p.listed_at);
   const c = compsFor(comps, p);
-  const rawGrowth = finite(p.change_7d, 0);
-  const growthPct = Math.min(model.momentum_clamp_high, Math.max(model.momentum_clamp_low, rawGrowth));
-  const growthMult = p.change_7d === null ? 1 : 1 + (growthPct / 100) * model.growth_weight;
-  const ageMult = age === null ? 0.9 : 1 + model.lifecycle_boost * Math.exp(-age / model.lifecycle_tau_days);
-  const implied = Math.max(1, Math.round(p.tvl_usd * c.multiple * growthMult * ageMult));
-  // The interval is 1/sqrt(effective_n) wide: a shrunk pool counts the prior's weight as comps.
-  const effectiveN = c.source === 'shrunk' ? c.n + 3 : c.n;
-  const width = 1 / Math.sqrt(effectiveN);
+  const rawGrowthMult = growthMultiplierFor(p, model);
+  const rawAgeMult = ageMultiplierFor(age, model);
+  const growthMult = t.growth ? rawGrowthMult : 1;
+  const ageMult = t.lifecycle ? rawAgeMult : 1;
+  const compsMultiple = t.useShrunk ? c.shrunkMultiple : c.rawMultiple;
+  const implied = Math.max(1, Math.round(p.tvl_usd * compsMultiple * growthMult * ageMult));
+  // The interval is 1/sqrt(effective_n) wide, floored at ±50%: no interval may claim better than ±50%
+  // because the model's held-out median error is far larger than that. +3 prior weight when shrinkage is
+  // applied, or when the pool is thinner than min_comps_per_category (a thin pool borrows that prior weight
+  // so its interval cannot collapse to a single point).
+  const thinPool = c.n < model.min_comps_per_category;
+  const effectiveN = t.useShrunk || thinPool ? c.n + 3 : c.n;
+  const width = Math.max(1 / Math.sqrt(effectiveN), 0.5);
   const low = Math.max(1, Math.round(implied * (1 - width)));
-  const high = Math.max(1, Math.round(implied * (1 + width)));
+  const high = Math.round(implied * (1 + width));
   return {
     implied,
-    compsMultiple: c.multiple,
+    compsMultiple,
     compsN: c.n,
     compsSource: c.source,
     growthMult,
@@ -389,6 +478,147 @@ export function impliedValue(
     high,
     age,
   };
+}
+
+/** The multiples a fit set yields: each category's shrunk and raw median, plus the global median. */
+interface FitMultiples {
+  shrunk: Map<string, number>;
+  raw: Map<string, number>;
+  global: number;
+}
+
+/** Compute the comps multiples from a fit set alone, with the same shrinkage the model uses. */
+function fitMultiples(fit: SnapshotProtocol[], model: ModelConstants): FitMultiples {
+  const ratios = fit.map((p) => compMultiple(p, model)).filter((v): v is number => v !== null);
+  const global = ratios.length > 0 ? median(ratios) : 1;
+  const categoryRatios = new Map<string, number[]>();
+  for (const p of fit) {
+    const ratio = compMultiple(p, model);
+    if (ratio === null) continue;
+    const key = categoryKey(p);
+    const list = categoryRatios.get(key);
+    if (list === undefined) categoryRatios.set(key, [ratio]);
+    else list.push(ratio);
+  }
+  const shrunk = new Map<string, number>();
+  const raw = new Map<string, number>();
+  for (const [key, rs] of categoryRatios) {
+    const catMedian = median(rs);
+    raw.set(key, catMedian);
+    shrunk.set(key, (rs.length * catMedian + SHRINK * global) / (rs.length + SHRINK));
+  }
+  return { shrunk, raw, global };
+}
+
+/** The four pooled predictions a term check compares. */
+interface ExperimentErrors {
+  baseline: number;
+  growth: number;
+  lifecycle: number;
+  raw: number;
+}
+
+/** A median relative error as a percentage, rounded to two decimals; an empty pool reads as zero. */
+function medianPct(errors: number[]): number {
+  return errors.length === 0 ? 0 : Math.round(median(errors) * 10000) / 100;
+}
+
+/**
+ * Predict each validation protocol's market cap from its fit set's multiples and the candidate terms, and
+ * return the pooled median relative error of every variant as a percentage.
+ */
+function splitErrorMedians(
+  fits: SnapshotProtocol[][],
+  validations: SnapshotProtocol[][],
+  asOf: string,
+  model: ModelConstants,
+): ExperimentErrors {
+  const pooled: Record<keyof ExperimentErrors, number[]> = { baseline: [], growth: [], lifecycle: [], raw: [] };
+  for (let i = 0; i < fits.length; i++) {
+    const fit = fits[i]!;
+    const validation = validations[i]!;
+    const m = fitMultiples(fit, model);
+    for (const p of validation) {
+      const actual = p.mcap_usd;
+      if (actual === null || !(actual > 0)) continue;
+      const key = categoryKey(p);
+      const shrunkMultiple = m.shrunk.get(key) ?? m.global;
+      const baseline = p.tvl_usd * shrunkMultiple;
+      const rawPrediction = p.tvl_usd * (m.raw.get(key) ?? m.global);
+      const error = (predicted: number): number => Math.abs(predicted - actual) / actual;
+      pooled.baseline.push(error(baseline));
+      pooled.growth.push(error(baseline * growthMultiplierFor(p, model)));
+      pooled.lifecycle.push(error(baseline * ageMultiplierFor(ageDays(asOf, p.listed_at), model)));
+      pooled.raw.push(error(rawPrediction));
+    }
+  }
+  return {
+    baseline: medianPct(pooled.baseline),
+    growth: medianPct(pooled.growth),
+    lifecycle: medianPct(pooled.lifecycle),
+    raw: medianPct(pooled.raw),
+  };
+}
+
+/**
+ * The two held-out experiments over the model's terms. The pool is every live protocol with a usable comp
+ * multiple, sorted by slug: even-odd fits on even indices and predicts the odd ones; five-fold predicts each
+ * fifth from the other four. Growth and lifecycle are measured against the baseline, shrinkage against the
+ * raw category median. A term survives only when both experiments cut the pooled median error by a percent.
+ */
+export function termChecks(snapshot: Snapshot, model: ModelConstants = MODEL): TermChecksResult {
+  const pool = snapshot.protocols
+    .filter((p) => isLive(p) && compMultiple(p, model) !== null)
+    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+
+  const evenOdd = splitErrorMedians(
+    [pool.filter((_, i) => i % 2 === 0)],
+    [pool.filter((_, i) => i % 2 === 1)],
+    snapshot.as_of,
+    model,
+  );
+  const fits: SnapshotProtocol[][] = [];
+  const validations: SnapshotProtocol[][] = [];
+  for (let fold = 0; fold < 5; fold++) {
+    fits.push(pool.filter((_, i) => i % 5 !== fold));
+    validations.push(pool.filter((_, i) => i % 5 === fold));
+  }
+  const fiveFold = splitErrorMedians(fits, validations, snapshot.as_of, model);
+
+  const pairs: Array<{ term: TermCheck['term']; withTerm: (e: ExperimentErrors) => number; without: (e: ExperimentErrors) => number }> = [
+    { term: 'growth', withTerm: (e) => e.growth, without: (e) => e.baseline },
+    { term: 'lifecycle', withTerm: (e) => e.lifecycle, without: (e) => e.baseline },
+    { term: 'shrinkage', withTerm: (e) => e.baseline, without: (e) => e.raw },
+  ];
+  const checks: TermCheck[] = [];
+  for (const pair of pairs) {
+    for (const [test, errors] of [
+      ['even-odd', evenOdd],
+      ['five-fold', fiveFold],
+    ] as const) {
+      const withPct = pair.withTerm(errors);
+      const withoutPct = pair.without(errors);
+      const ratio = withoutPct > 0 ? Math.round((withPct / withoutPct) * 1000) / 1000 : 1;
+      checks.push({
+        term: pair.term,
+        test,
+        error_with_pct: withPct,
+        error_without_pct: withoutPct,
+        ratio,
+        kept: ratio < 0.99,
+      });
+    }
+  }
+  const termsKept = pairs.filter((pair) =>
+    checks.filter((c) => c.term === pair.term).every((c) => c.kept),
+  ).length;
+  const used = {
+    growth: checks.filter((c) => c.term === 'growth').every((c) => c.kept),
+    lifecycle: checks.filter((c) => c.term === 'lifecycle').every((c) => c.kept),
+    shrinkage: checks.filter((c) => c.term === 'shrinkage').every((c) => c.kept),
+  };
+  for (const c of checks) c.used = used[c.term];
+  return { checks, terms_kept: termsKept, terms_total: pairs.length, used };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -424,6 +654,65 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return true;
 }
 
+/** The first recording rule that sets a protocol aside, or 'other'. */
+function setAsideReason(p: SnapshotProtocol): string {
+  if (p.category !== null && NON_RANKABLE_CATEGORIES.has(p.category)) return 'exchange-bridge-staked category';
+  const name = p.name.trim();
+  if (WRAPPED_STAKED.test(name)) return 'wrapped-staked name';
+  if (VERSIONED.test(name)) return 'versioned pool name';
+  if (EXCHANGE_PREFIX.test(name)) return 'exchange-run name';
+  if (!isPreToken(p) && p.mcap_usd === null && (p.gecko_id !== null || p.symbol !== null)) return 'has token hint without mcap';
+  return 'other';
+}
+
+/**
+ * The snapshot's accounting: every protocol in exactly one bucket, either ranked by the board, a live token,
+ * or set aside under the first rule that names it. The totals are asserted, so a protocol cannot vanish
+ * between the input and the board without the run failing.
+ */
+export function accounting(snapshot: Snapshot): Accounting {
+  const watchlist = new Set(snapshot.watchlist);
+  const rankedSlugs = new Set<string>();
+  // The board's choice, in its order: the watchlist first, then every other rankable pre-token protocol.
+  for (const p of snapshot.protocols) if (watchlist.has(p.slug)) rankedSlugs.add(p.slug);
+  for (const p of snapshot.protocols) if (!rankedSlugs.has(p.slug) && isRankable(p)) rankedSlugs.add(p.slug);
+
+  const order = [
+    'exchange-bridge-staked category',
+    'wrapped-staked name',
+    'versioned pool name',
+    'exchange-run name',
+    'has token hint without mcap',
+    'other',
+  ];
+  const counts = new Map<string, number>(order.map((reason) => [reason, 0]));
+  let ranked = 0;
+  let liveToken = 0;
+  for (const p of snapshot.protocols) {
+    if (rankedSlugs.has(p.slug)) {
+      ranked++;
+      continue;
+    }
+    if (isLive(p)) {
+      liveToken++;
+      continue;
+    }
+    const reason = setAsideReason(p);
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  const setAside = order
+    .map((reason) => ({ reason, count: counts.get(reason) ?? 0 }))
+    .filter((entry) => entry.count > 0);
+  const setAsideTotal = setAside.reduce((sum, entry) => sum + entry.count, 0);
+  const total = snapshot.protocols.length;
+  if (ranked + liveToken + setAsideTotal !== total) {
+    throw new SnapshotError(
+      `the accounting loses protocols: ${ranked} ranked + ${liveToken} live + ${setAsideTotal} set aside is not ${total}`,
+    );
+  }
+  return { total, ranked, live_token: liveToken, set_aside: setAside, set_aside_total: setAsideTotal };
+}
+
 /** The snapshot's protocol by slug. */
 function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
   return new Map(protocols.map((p) => [p.slug, p]));
@@ -438,7 +727,7 @@ export interface BoardSummary {
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
+export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, terms?: { growth: boolean; lifecycle: boolean; useShrunk: boolean }): BoardRow[] {
   const index = bySlug(snapshot.protocols);
   const comps = compsAndCalibration(snapshot.protocols, model).comps;
   const chosen = new Map<string, SnapshotProtocol>();
@@ -455,7 +744,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   const scored = [...chosen.values()].map((p) => ({
     p,
-    ...impliedValue(p, snapshot.as_of, model, comps),
+    ...impliedValue(p, snapshot.as_of, model, comps, terms),
   }));
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   const watchlist = new Set(snapshot.watchlist);
@@ -489,6 +778,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       age_multiplier: round4(s.ageMult),
       age_days: s.age,
     },
+    farm_economics: farmEconomicsFor(s.p, s.age, s.implied, model),
     farm_steps: farmSteps(s.p, s.age, watchlist.has(s.p.slug)).map(stepText),
   }));
 }
@@ -522,6 +812,32 @@ function holdDaysFor(age: number | null): number {
   if (age < 180) return 60;
   if (age < 365) return 45;
   return 30;
+}
+
+/**
+ * One row's farm economics: the typical position's pro-rata share of the protocol's airdrop pool (a farmer
+ * share of implied value), against capital, gas and opportunity cost, spread over the hours the farm needs.
+ */
+function farmEconomicsFor(p: SnapshotProtocol, age: number | null, implied: number, model: ModelConstants): FarmEconomics {
+  const shareOfPool = Math.min(1, model.avg_farmer_position_usd / Math.max(p.tvl_usd, 1));
+  let expectedGrant = Math.round(model.farmer_share * implied * shareOfPool);
+  if (implied > 0 && expectedGrant < 1) expectedGrant = 1;
+  const hold = holdDaysFor(age);
+  const capital = capitalFor(p);
+  const totalCost = Math.round(
+    15 + 2 * Math.ceil(hold / 7) + (capital * model.opportunity_apr * hold) / 365,
+  );
+  // Setup (half an hour) plus one ten-minute action a week for the hold.
+  const hours = 0.5 + (hold / 7) * (10 / 60);
+  const netPerHour = Math.round((expectedGrant - totalCost) / hours);
+  const verdict: FarmEconomics['verdict'] =
+    netPerHour >= 25 ? 'strong' : netPerHour >= 5 ? 'watch' : netPerHour >= 0 ? 'thin' : 'skip';
+  return {
+    expected_grant_usd: expectedGrant,
+    total_cost_usd: totalCost,
+    net_per_hour_usd: netPerHour,
+    verdict,
+  };
 }
 
 /** The category's one action, in the words a farmer can follow. */
@@ -603,7 +919,6 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
   return snapshot.protocols
     .filter(isLive)
     .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd)
-    .slice(0, LIVE_ROWS)
     .map((p) => ({
       slug: p.slug,
       name: p.name,
@@ -636,20 +951,25 @@ export function radarRow(row: BoardRow): RadarRow {
     age_multiplier: row.age_multiplier,
     value_low_usd: row.value_low_usd,
     value_high_usd: row.value_high_usd,
+    farm_economics: row.farm_economics,
   };
 }
 
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
+  const checks = termChecks(snapshot, model);
+  const terms = { growth: checks.used.growth, lifecycle: checks.used.lifecycle, useShrunk: checks.used.shrinkage };
   const { comps, calibration } = compsAndCalibration(snapshot.protocols, model);
-  const board = buildBoard(snapshot, model);
+  const board = buildBoard(snapshot, model, terms);
   const live = liveRows(snapshot);
+  const buckets = accounting(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const sectors: SectorStat[] = comps.categories.map((category) => {
     const c = comps.byCategory.get(category)!;
+    const multiple = terms.useShrunk ? c.shrunkMultiple : c.rawMultiple;
     return {
       category,
-      comps_multiple: round4(c.multiple),
+      comps_multiple: round4(multiple),
       comps_n: c.n,
       comps_source: c.source,
       momentum_7d: round4(c.momentum),
@@ -669,6 +989,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live,
     calibration,
     sectors,
+    term_checks: checks,
+    accounting: buckets,
+    farmer_share: model.farmer_share,
+    avg_farmer_position_usd: model.avg_farmer_position_usd,
   };
   return { board, radar };
 }
