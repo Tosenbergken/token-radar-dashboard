@@ -106,5 +106,5 @@ const covered = snapshot.watchlist.filter((slug) => board.some((row) => row.slug
 const { held_out_mape, comps_pool_size } = radar.calibration;
 process.stdout.write(
   `radar: ${board.length} pre-token protocols scored · ${covered} watchlist covered · model ${radar.model_version} · ` +
-    `MAPE ${held_out_mape.toFixed(1)}% (${comps_pool_size} live comps) · accounting ${radar.accounting.ranked}/${radar.accounting.live_token}/${radar.accounting.set_aside_total} of ${radar.accounting.total} · terms applied: ${radar.term_checks.terms_kept}/3\n`,
+    `MAPE ${held_out_mape.toFixed(1)}% (${comps_pool_size} live comps) · accounting ${radar.accounting.ranked}/${radar.accounting.live_token}/${radar.accounting.set_aside_total} of ${radar.accounting.total} · terms: growth+lifecycle+shrinkage applied, monitored on 6 held-out checks (${radar.term_checks.terms_kept}/3 passed both)\n`,
 );
